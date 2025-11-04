@@ -31,6 +31,7 @@ from dlt.common.schema.typing import (
     VERSION_TABLE_NAME,
     PIPELINE_STATE_TABLE_NAME,
     ColumnPropInfos,
+    TColumnPropMergeType,
     TColumnName,
     TFileFormat,
     TPartialTableSchema,
@@ -152,6 +153,22 @@ def has_default_column_prop_value(prop: str, value: Any) -> bool:
         return value in ColumnPropInfos[prop].defaults
     # for any unknown hint ie. "x-" the defaults are
     return value in (None, False)
+
+
+def has_merge_type(prop: str, merge_type: TColumnPropMergeType = "remove_if_empty") -> bool:
+    if prop in ColumnPropInfos:
+        return ColumnPropInfos[prop].merge_type == merge_type
+    return False
+
+
+def remove_column_props_with_merge_type(
+    column_schema: TColumnSchema, merge_type: TColumnPropMergeType = "remove_if_empty"
+) -> TColumnSchema:
+    """Removes properties that have merge type remove if empty"""
+    for prop in list(column_schema.keys()):
+        if has_merge_type(prop, merge_type):
+            column_schema.pop(prop)  # type: ignore
+    return column_schema
 
 
 def remove_column_defaults(column_schema: TColumnSchema) -> TColumnSchema:
@@ -420,17 +437,37 @@ def diff_table_references(
 
 
 def merge_column(
-    col_a: TColumnSchema, col_b: TColumnSchema, merge_defaults: bool = True
+    col_a: TColumnSchema,
+    col_b: TColumnSchema,
+    merge_defaults: bool = True,
+    respect_merge_type: bool = True,
 ) -> TColumnSchema:
-    """Merges `col_b` into `col_a`. if `merge_defaults` is True, only hints from `col_b` that are not default in `col_a` will be set.
+    """Merges col_b into col_a in place. Returns col_a.
 
-    Modifies col_a in place and returns it
+    merge_defaults: If False, only merge non-default values from col_b
+    respect_merge_type: If True, apply "remove_if_empty" merge rules to col_a properties
     """
-    col_b_clean = col_b if merge_defaults else remove_column_defaults(copy(col_b))
-    for n, v in col_b_clean.items():
-        col_a[n] = v  # type: ignore
+
+    col_b_clean = copy(col_b) if merge_defaults else remove_column_defaults(copy(col_b))
+
+    for prop in list(col_a.keys()):
+        if prop in col_b_clean:
+            col_a[prop] = col_b_clean.pop(prop)  # type: ignore
+        else:
+            if respect_merge_type and has_merge_type(prop, "remove_if_empty"):
+                col_a.pop(prop)  # type: ignore
+
+    for prop, value in col_b_clean.items():
+        col_a[prop] = value  # type: ignore
 
     return col_a
+
+
+#    col_b_clean = col_b if merge_defaults else remove_column_defaults(copy(col_b))
+#    for n, v in col_b_clean.items():
+#        col_a[n] = v  # type: ignore
+
+#    return col_a
 
 
 def merge_columns(
@@ -480,17 +517,19 @@ def diff_table(
     ensure_compatible_tables(schema_name, tab_a, tab_b, ensure_columns=False)
 
     # get new columns, changes in the column data type or other properties are not allowed
-    tab_a_columns = tab_a["columns"]
+    tab_b_columns = copy(tab_b["columns"])
     new_columns: List[TColumnSchema] = []
-    for col_b_name, col_b in tab_b["columns"].items():
-        if col_b_name in tab_a_columns:
-            col_a = tab_a_columns[col_b_name]
-            # all other properties can change
+    for col_a_name, col_a in copy(tab_a["columns"]).items():
+        if col_a_name in tab_b_columns:
+            col_b = tab_b_columns.pop(col_a_name)
             merged_column = merge_column(copy(col_a), col_b)
             if merged_column != col_a:
                 new_columns.append(merged_column)
         else:
-            new_columns.append(col_b)
+            remove_column_props_with_merge_type(col_a, "remove_if_empty")
+
+    for col_b in tab_b_columns.values():
+        new_columns.append(col_b)
 
     # return partial table containing only name and properties that differ (column, filters etc.)
     table_name = tab_a["name"]
