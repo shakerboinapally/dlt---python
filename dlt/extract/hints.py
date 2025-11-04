@@ -685,7 +685,7 @@ class DltResourceHints:
             if key in partial["columns"]:
                 # set nullable to False if not set
                 nullable = partial["columns"][key].get("nullable", False)
-                merge_column(partial["columns"][key], {hint: True, "nullable": nullable})  # type: ignore
+                merge_column(partial["columns"][key], {hint: True, "nullable": nullable}, merge_defaults=True, respect_merge_type=False)  # type: ignore
             else:
                 partial["columns"][key] = new_column(key, nullable=False)
                 partial["columns"][key][hint] = True
